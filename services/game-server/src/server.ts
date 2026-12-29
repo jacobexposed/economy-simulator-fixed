@@ -11,6 +11,21 @@ import {getUploadCallbacks} from './rendering';
 const ws = new WSLib.Server({
 	port: conf.thumbnailWebsocketPort || 3040,
 });
+// Only expose methods that the website and rendering service actually call.
+const httpAllowedMethods = new Set(['getStatus', 'startGame', 'shutdown']);
+const websocketAllowedMethods = new Set([
+	'GenerateThumbnail',
+	'GenerateThumbnailHeadshot',
+	'GenerateThumbnailTexture',
+	'GenerateThumbnailAsset',
+	'GenerateThumbnailMesh',
+	'ConvertRobloxPlace',
+	'ConvertHat',
+	'GenerateThumbnailGame',
+	'GenerateThumbnailTeeShirt',
+	'Cancel',
+]);
+
 // Express
 const app = express();
 app.use(express.text({ limit: '250mb' }));
@@ -29,25 +44,24 @@ app.use((req, res, next) => {
 	next();
 });
 
-app.post('/api/public-method', (req, res, next) => {
+app.post('/api/public-method', async (req, res) => {
 	const b = req.body;
-	console.log('[' + req.method + '] ' + req.url + ' - ' + b.method);
-	// @ts-ignore
-	const f = handle[b.method];
-	if (typeof f === 'function') {
-		const c = f.apply(handle, b.arguments);
-		if (typeof c === 'object' && c.then) {
-			(c as Promise<any>).then((result) => {
-				res.status(200).json(result).end();
-			}).catch(e => {
-				console.error('[error] error handling method', b.method, e);
-				res.status(500).json({ success: false }).end();
-			})
-		} else {
-			res.status(200).json(c).end();
+	if (!b || typeof b.method !== 'string' || !Array.isArray(b.arguments)) {
+		return res.status(400).json({ success: false, message: 'InvalidRequest' }).end();
+	}
+	if (!httpAllowedMethods.has(b.method)) {
+		return res.status(404).json({ success: false, message: 'NotFound' }).end();
+	}
+	try {
+		const f = (handle as any)[b.method];
+		if (typeof f !== 'function') {
+			return res.status(404).json({ success: false, message: 'NotFound' }).end();
 		}
-	} else {
-		res.status(404).json({ success: false, message: 'NotFound' }).end();
+		const result = await Promise.resolve(f.apply(handle, b.arguments));
+		return res.status(200).json(result).end();
+	} catch (e) {
+		console.error('[error] error handling method', b.method, e);
+		return res.status(500).json({ success: false }).end();
 	}
 });
 
@@ -94,8 +108,7 @@ export default () => {
 const onMessage = async (data: string) => {
 	let cmd = JSON.parse(data.toString()) as models.Command;
 	console.log('[info] ' + cmd.command)
-	// @ts-ignore
-	if (typeof handle[cmd.command] !== 'function') {
+	if (!cmd || typeof cmd.command !== 'string' || !Array.isArray(cmd.args) || !websocketAllowedMethods.has(cmd.command)) {
 		console.log('[err] sending 404 for invalidCommand: ' + cmd.command)
 		return {
 			status: 404,
@@ -104,8 +117,9 @@ const onMessage = async (data: string) => {
 		};
 	}
 	try {
-		// @ts-ignore
-		let results = await handle[cmd.command](...cmd.args);
+		const method = (handle as any)[cmd.command];
+		if (typeof method !== 'function') throw new Error('InvalidCommand');
+		let results = await Promise.resolve(method.apply(handle, cmd.args));
 		return {
 			status: 200,
 			data: results,
